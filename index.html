@@ -3,43 +3,64 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Meteor Watch</title>
-  <meta name="claude:search" content="A first-person arcade shooter seen from inside a starfighter cockpit that flies itself through space. The player moves a red crosshair and fires twin orange lasers to destroy incoming meteors for points before they damage the hull. Dark space view with a streaking starfield, a slanted canopy frame and a dashboard with score and hull screens.">
+  <title>Pigeon Rescue</title>
+  <meta name="claude:search" content="A first-person arcade game about rescuing pigeons in a city plaza at dusk. The player moves a cardboard box and scoops up pigeons in need as they hop and flutter toward them, earning points for each rescue. Warm dusk sky, rooftop silhouettes with lit windows, a tiled plaza and a photo of a real pigeon as the sprite.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap" rel="stylesheet">
   <style>
-    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    html, body { margin: 0; height: 100%; background: #1b1530; overflow: hidden; }
     canvas { display: block; width: 100vw; height: 100vh; cursor: none; touch-action: none; }
   </style>
 </head>
 <body>
-<canvas id="game" aria-label="Meteor Watch: shoot the meteors from your fighter's cockpit"></canvas>
+<canvas id="game" aria-label="Pigeon Rescue: scoop up pigeons in need with your cardboard box"></canvas>
 <script>
 (() => {
   'use strict';
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
-  let W = 0, H = 0, F = 0, cx = 0, cy = 0;
+  let W = 0, H = 0, F = 0, cx = 0, horizon = 0;
 
   // ---------- Tuning ----------
-  const NEAR = 60;            // depth at which a meteor reaches the ship
-  const FAR = 1200;           // depth where meteors appear
-  const FIRE_COOLDOWN = 0.16; // seconds between shots
-  const BOLT_TIME = 0.12;     // seconds for a laser bolt to reach the target
-  const SIZES = {             // world radius, hit points, score, hull damage
-    1: { r: 4,  hp: 1, points: 30, damage: 8 },
-    2: { r: 7,  hp: 2, points: 20, damage: 15 },
-    3: { r: 10, hp: 3, points: 10, damage: 25 },
-  };
-  const COLORS = {
-    frame: '#2b3238', frameEdge: '#46525c', glow: '#35d0c0',
-    screen: '#071a1c', screenText: '#7ff5e6', bolt: '#ff8a3d', warn: '#ff4d4d',
+  const FAR = 1000;           // depth where pigeons appear
+  const REACH = 360;          // pigeons closer than this can be scooped
+  const NEAR = 70;            // past this, the pigeon has slipped by
+  const GROUND = 40;          // how far below eye level the plaza is
+  const PIGEON_H = 24;        // pigeon height in world units
+  const SCOOP_COOLDOWN = 0.3; // seconds between scoops
+  const MAX_MISSES = 5;       // pigeons that may slip past before the shift ends
+  const POINTS = { normal: 10, hurt: 20 };
+  const FONT = '"Fredoka", system-ui, sans-serif';
+  const C = {
+    ink: '#fff6e8', accent: '#ffb347', heart: '#ff6b8b', glow: 'rgba(255, 214, 120, 0.55)',
+    box: '#c98f55', boxDark: '#9c6a3a', boxLight: '#e2b07a', tape: '#e8d6a8',
   };
 
+  // ---------- Pigeon sprite (Calimera), brightened, with a mirrored copy ----------
+  const sprite = { ready: false, right: null, left: null, aspect: 420 / 241 };
+  const img = new Image();
+  img.onload = () => {
+    const make = flip => {
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d');
+      g.filter = 'brightness(1.9) contrast(1.1) saturate(1.15)';
+      if (flip) { g.translate(c.width, 0); g.scale(-1, 1); }
+      g.drawImage(img, 0, 0);
+      return c;
+    };
+    sprite.right = make(false); sprite.left = make(true);
+    sprite.aspect = img.width / img.height; sprite.ready = true;
+  };
+  img.src = 'calimera.png';
+
   // ---------- State ----------
-  let state = 'title', score = 0, hull = 100, elapsed = 0, spawnTimer = 0;
+  let state = 'title', score = 0, rescued = 0, missed = 0, elapsed = 0, spawnTimer = 0;
   let best = 0;
-  try { best = Number(localStorage.getItem('meteorWatchBest')) || 0; } catch (e) {}
-  let meteors = [], bolts = [], particles = [], stars = [];
-  let shake = 0, damageFlash = 0, fireTimer = 0, gunSide = 0, roll = 0;
+  try { best = Number(localStorage.getItem('pigeonRescueBest')) || 0; } catch (e) {}
+  let pigeons = [], particles = [], popups = [], city = null;
+  let scoopTimer = 0, scoopAnim = 0;
   const aim = { x: 0, y: 0 };
   const keys = {};
   let triggerHeld = false;
@@ -49,356 +70,356 @@
     W = window.innerWidth; H = window.innerHeight;
     canvas.width = W * dpr; canvas.height = H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    F = Math.max(W, H * 1.4) * 0.6;
-    cx = W / 2; cy = H * 0.42;
-    if (!aim.x) { aim.x = cx; aim.y = cy; }
+    F = Math.max(W, H * 1.3) * 0.62;
+    cx = W / 2; horizon = H * 0.42;
+    if (!aim.x) { aim.x = cx; aim.y = H * 0.65; }
+    city = buildCity();
   }
+
+  function project(x, y, z) {
+    return { x: cx + x * F / z, y: horizon + y * F / z, k: F / z };
+  }
+
+  // ---------- Background: dusk sky, rooftops, plaza (drawn once per resize) ----------
+  function buildCity() {
+    const dpr = window.devicePixelRatio || 1;
+    const c = document.createElement('canvas');
+    c.width = W * dpr; c.height = H * dpr;
+    const g = c.getContext('2d'); g.scale(dpr, dpr);
+
+    const sky = g.createLinearGradient(0, 0, 0, horizon);
+    sky.addColorStop(0, '#2a1f4f'); sky.addColorStop(0.55, '#7a3f6e'); sky.addColorStop(1, '#f39a6b');
+    g.fillStyle = sky; g.fillRect(0, 0, W, horizon + 2);
+
+    g.fillStyle = 'rgba(255, 230, 190, 0.9)';            // low sun
+    g.beginPath(); g.arc(W * 0.72, horizon - 6, Math.min(W, H) * 0.06, 0, 7); g.fill();
+
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (const [shade, base, rows] of [['#4a2f57', 0.20, 0.10], ['#2e1f3d', 0.32, 0.16]]) {
+      let x = -20;
+      while (x < W + 20) {
+        const bw = 40 + rnd() * 90, bh = H * (base * 0.5 + rnd() * rows + 0.05);
+        g.fillStyle = shade; g.fillRect(x, horizon - bh, bw, bh + 2);
+        if (rnd() < 0.3) g.fillRect(x + bw * 0.6, horizon - bh - 14, 6, 14);   // chimney
+        if (shade === '#2e1f3d') {
+          for (let wy = horizon - bh + 10; wy < horizon - 12; wy += 18)
+            for (let wx = x + 8; wx < x + bw - 10; wx += 16)
+              if (rnd() < 0.35) { g.fillStyle = rnd() < 0.5 ? '#ffd27a' : '#ffb35c'; g.fillRect(wx, wy, 7, 9); g.fillStyle = shade; }
+        }
+        x += bw + 2;
+      }
+    }
+
+    const ground = g.createLinearGradient(0, horizon, 0, H);
+    ground.addColorStop(0, '#8d7486'); ground.addColorStop(1, '#5a4558');
+    g.fillStyle = ground; g.fillRect(0, horizon, W, H - horizon);
+    g.strokeStyle = 'rgba(255, 220, 200, 0.10)'; g.lineWidth = 1;   // plaza tiles
+    for (let i = -14; i <= 14; i++) {
+      const a = project(i * 40, GROUND, FAR * 3), b = project(i * 40, GROUND, 20);
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+    }
+    for (let z = 60; z < FAR * 3; z *= 1.25) {
+      const p = project(0, GROUND, z);
+      g.beginPath(); g.moveTo(0, p.y); g.lineTo(W, p.y); g.stroke();
+    }
+
+    for (const side of [-1, 1]) {                       // two street lamps
+      const base = project(side * 170, GROUND, 420), top = project(side * 170, GROUND - 90, 420);
+      g.strokeStyle = '#231a2c'; g.lineWidth = 4;
+      g.beginPath(); g.moveTo(base.x, base.y); g.lineTo(top.x, top.y); g.stroke();
+      const glow = g.createRadialGradient(top.x, top.y, 0, top.x, top.y, 60);
+      glow.addColorStop(0, 'rgba(255, 220, 140, 0.9)'); glow.addColorStop(1, 'rgba(255, 220, 140, 0)');
+      g.fillStyle = glow; g.beginPath(); g.arc(top.x, top.y, 60, 0, 7); g.fill();
+    }
+    return c;
+  }
+
   addEventListener('resize', resize);
   resize();
 
-  // Cockpit geometry is recomputed from the window size each frame.
-  function geometry() {
-    const dashTop = H * 0.78;
-    return {
-      dashTop,
-      window: [
-        [W * 0.06, dashTop], [W * 0.015, H * 0.32], [W * 0.17, H * 0.05],
-        [W * 0.83, H * 0.05], [W * 0.985, H * 0.32], [W * 0.94, dashTop],
-      ],
-      guns: [[W * 0.14, dashTop + 6], [W * 0.86, dashTop + 6]],
-    };
+  // ---------- Pigeons ----------
+  function spawnPigeon() {
+    const hurt = Math.random() < 0.3;
+    const fromRoof = Math.random() < 0.35;
+    const z = fromRoof ? 500 + Math.random() * 300 : FAR;
+    const speedUp = 1 + elapsed / 70;
+    pigeons.push({
+      hurt, z, z0: z,
+      x0: (Math.random() - 0.5) * 500,                 // where it starts...
+      x1: (Math.random() - 0.5) * 110,                 // ...and where it is heading
+      y: fromRoof ? -120 - Math.random() * 60 : GROUND,
+      falling: fromRoof,
+      vz: (hurt ? 70 : 100 + Math.random() * 50) * speedUp,
+      hop: Math.random() * 6, hopRate: hurt ? 5 : 8 + Math.random() * 3,
+      wobble: Math.random() * 6, flap: 0,
+      facing: Math.random() < 0.5 ? 'left' : 'right',
+    });
   }
 
-  // ---------- 3D projection (with the ship's automatic roll) ----------
-  function project(x, y, z) {
-    const px = x * F / z, py = y * F / z;
-    const c = Math.cos(roll), s = Math.sin(roll);
-    return { x: cx + px * c - py * s, y: cy + px * s + py * c, k: F / z };
+  function pigeonX(p) {
+    const t = Math.max(0, Math.min(1, (p.z - NEAR) / (p.z0 - NEAR)));
+    const zig = p.hurt ? Math.sin(p.wobble * 1.3) * 28 : Math.sin(p.wobble) * 10;
+    return p.x1 + (p.x0 - p.x1) * t + zig * t;
   }
 
-  for (let i = 0; i < 260; i++) stars.push(newStar(Math.random() * FAR));
-  function newStar(z) {
-    return { x: (Math.random() - 0.5) * 400, y: (Math.random() - 0.5) * 300, z };
-  }
-
-  function newMeteor(size, x, y, z) {
-    const shape = [];
-    const n = 9 + Math.floor(Math.random() * 4);
-    for (let i = 0; i < n; i++) shape.push(0.75 + Math.random() * 0.35);
-    return {
-      size, x, y, z, hp: SIZES[size].hp, r: SIZES[size].r, shape,
-      vx: (Math.random() - 0.5) * 6, vy: (Math.random() - 0.5) * 4,
-      vz: (220 + Math.random() * 160) * (1 + elapsed / 60),
-      rot: Math.random() * 6.28, spin: (Math.random() - 0.5) * 2,
-      hue: 20 + Math.random() * 20, flash: 0,
-    };
-  }
-
-  function spawnMeteor() {
-    const roll3 = Math.random();
-    const size = roll3 < 0.4 ? 3 : roll3 < 0.75 ? 2 : 1;
-    meteors.push(newMeteor(size, (Math.random() - 0.5) * 70, (Math.random() - 0.5) * 40, FAR));
+  function pigeonScreen(p) {
+    const lift = p.falling ? 0 : Math.abs(Math.sin(p.hop)) * (p.hurt ? 1.5 : 3);
+    const feet = project(pigeonX(p), p.y - lift, p.z);
+    const h = PIGEON_H * feet.k, w = h * sprite.aspect;
+    return { x: feet.x, y: feet.y - h / 2, w, h, feetY: project(0, GROUND, p.z).y };
   }
 
   function reset() {
-    state = 'playing'; score = 0; hull = 100; elapsed = 0; spawnTimer = 0.5;
-    meteors = []; bolts = []; particles = [];
+    state = 'playing'; score = 0; rescued = 0; missed = 0; elapsed = 0; spawnTimer = 0.4;
+    pigeons = []; particles = []; popups = [];
   }
 
-  function gameOver() {
+  function endShift() {
     state = 'over';
-    if (score > best) { best = score; try { localStorage.setItem('meteorWatchBest', best); } catch (e) {} }
+    if (score > best) { best = score; try { localStorage.setItem('pigeonRescueBest', best); } catch (e) {} }
   }
 
-  // ---------- Shooting ----------
-  function fire() {
-    if (fireTimer > 0) return;
-    fireTimer = FIRE_COOLDOWN;
-    const gun = geometry().guns[gunSide];
-    gunSide = 1 - gunSide;
-    bolts.push({ fx: gun[0], fy: gun[1], tx: aim.x, ty: aim.y, t: 0 });
+  // ---------- Scooping ----------
+  function boxSize() { const w = Math.max(110, Math.min(200, W * 0.13)); return { w, h: w * 0.75 }; }
+
+  function scoop() {
+    if (scoopTimer > 0) return;
+    scoopTimer = SCOOP_COOLDOWN; scoopAnim = 1;
+    const { w, h } = boxSize();
+    // Closest reachable pigeon under the box
+    const under = pigeons
+      .filter(p => p.z < REACH && !p.caught)
+      .map(p => ({ p, s: pigeonScreen(p) }))
+      .filter(({ s }) => Math.abs(s.x - aim.x) < w * 0.55 + s.w * 0.3 && Math.abs(s.y - aim.y) < h * 0.6 + s.h * 0.3)
+      .sort((a, b) => a.p.z - b.p.z)[0];
+    if (!under) { puff(aim.x, aim.y + h * 0.3, 6, 'rgba(255,255,255,0.6)'); return; }
+    const { p, s } = under;
+    p.caught = 1;
+    const pts = p.hurt ? POINTS.hurt : POINTS.normal;
+    score += pts; rescued++;
+    hearts(s.x, s.y, p.hurt ? 14 : 9);
+    popups.push({ x: s.x, y: s.y - s.h * 0.6, text: p.hurt ? `+${pts} safe & bandaged` : `+${pts}`, life: 1 });
   }
 
-  function boltArrives(b) {
-    // Hit the nearest meteor under the target point.
-    const sorted = meteors.slice().sort((a, b2) => a.z - b2.z);
-    for (const m of sorted) {
-      const p = project(m.x, m.y, m.z);
-      const rad = m.r * p.k * 1.1 + 4;
-      if (Math.hypot(p.x - b.tx, p.y - b.ty) < rad) {
-        m.hp--; m.flash = 0.1;
-        burst(b.tx, b.ty, 6, '#ffd2a0', 120);
-        if (m.hp <= 0) destroy(m, p, rad);
-        return;
-      }
-    }
-  }
-
-  function destroy(m, p, rad) {
-    m.dead = true;
-    score += SIZES[m.size].points;
-    burst(p.x, p.y, 18 + m.size * 10, `hsl(${m.hue},60%,60%)`, rad * 4);
-    burst(p.x, p.y, 10, '#fff3c4', rad * 3);
-    if (m.size === 3) {           // big rocks break into two small ones
-      for (const dir of [-1, 1]) {
-        const c = newMeteor(1, m.x, m.y, m.z);
-        c.vx = dir * (8 + Math.random() * 6); c.vy = (Math.random() - 0.5) * 8;
-        meteors.push(c);
-      }
-    }
-  }
-
-  function burst(x, y, n, color, speed) {
+  function hearts(x, y, n) {
     for (let i = 0; i < n; i++) {
-      const a = Math.random() * 6.28, v = speed * (0.3 + Math.random());
-      particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
-        life: 0.4 + Math.random() * 0.5, max: 0.9, color, size: 1 + Math.random() * 2.5 });
+      const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.2, v = 90 + Math.random() * 160;
+      particles.push({ kind: 'heart', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, max: 1, size: 7 + Math.random() * 7 });
+    }
+  }
+  function puff(x, y, n, color) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28, v = 30 + Math.random() * 60;
+      particles.push({ kind: 'dot', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 20, life: 0.5, max: 0.5, size: 3, color });
     }
   }
 
   // ---------- Update ----------
   function update(dt) {
-    const t = performance.now() / 1000;
-    roll = Math.sin(t * 0.31) * 0.07 + Math.sin(t * 0.13) * 0.05;  // the ship flies itself
-
-    const shipSpeed = state === 'playing' ? 600 + elapsed * 4 : 350;
-    for (const s of stars) {
-      s.pz = s.z; s.z -= shipSpeed * dt;
-      if (s.z < 1) Object.assign(s, newStar(FAR), { pz: FAR });
-    }
-
-    // Crosshair: keyboard nudges (mouse/touch set it directly)
-    const ks = 700 * dt;
+    const ks = 750 * dt;
     if (keys.ArrowLeft || keys.a) aim.x -= ks;
     if (keys.ArrowRight || keys.d) aim.x += ks;
     if (keys.ArrowUp || keys.w) aim.y -= ks;
     if (keys.ArrowDown || keys.s) aim.y += ks;
-    aim.x = Math.max(10, Math.min(W - 10, aim.x));
-    aim.y = Math.max(10, Math.min(geometry().dashTop - 10, aim.y));
+    aim.x = Math.max(20, Math.min(W - 20, aim.x));
+    aim.y = Math.max(horizon - 40, Math.min(H - 30, aim.y));
 
-    fireTimer = Math.max(0, fireTimer - dt);
-    shake = Math.max(0, shake - dt * 20);
-    damageFlash = Math.max(0, damageFlash - dt);
+    scoopTimer = Math.max(0, scoopTimer - dt);
+    scoopAnim = Math.max(0, scoopAnim - dt * 5);
 
-    for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96; p.life -= dt; }
+    for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += (p.kind === 'heart' ? -40 : 60) * dt; p.vx *= 0.97; p.life -= dt; }
     particles = particles.filter(p => p.life > 0);
+    for (const u of popups) { u.y -= 40 * dt; u.life -= dt * 0.8; }
+    popups = popups.filter(u => u.life > 0);
 
     if (state !== 'playing') return;
     elapsed += dt;
-    if (triggerHeld) fire();
-
-    for (const b of bolts) { b.t += dt / BOLT_TIME; if (b.t >= 1 && !b.done) { b.done = true; boltArrives(b); } }
-    bolts = bolts.filter(b => b.t < 1.3);
+    if (triggerHeld) scoop();
 
     spawnTimer -= dt;
-    if (spawnTimer <= 0) { spawnMeteor(); spawnTimer = Math.max(0.35, 1.3 - elapsed / 50); }
+    if (spawnTimer <= 0) { spawnPigeon(); spawnTimer = Math.max(0.45, 1.6 - elapsed / 45); }
 
-    for (const m of meteors) {
-      m.x += m.vx * dt; m.y += m.vy * dt; m.z -= m.vz * dt;
-      m.rot += m.spin * dt; m.flash = Math.max(0, m.flash - dt);
-      if (m.z <= NEAR) {
-        m.dead = true;
-        const p = project(m.x, m.y, NEAR);
-        if (Math.abs(p.x - cx) < W * 0.45 && p.y < H * 0.85) {   // it hit the ship
-          hull -= SIZES[m.size].damage;
-          shake = 12; damageFlash = 0.35;
-          burst(p.x, p.y, 25, '#bbb', 500);
-          if (hull <= 0) { hull = 0; gameOver(); }
-        }
+    for (const p of pigeons) {
+      if (p.caught) { p.caught += dt * 4; continue; }       // moving into the box
+      p.wobble += dt * (p.hurt ? 2.2 : 1.2);
+      p.flap += dt * 22;
+      if (p.falling) {
+        p.y += 110 * dt;
+        if (p.y >= GROUND) { p.y = GROUND; p.falling = false; }
+      } else {
+        p.hop += dt * p.hopRate;
+        p.z -= p.vz * dt;
+      }
+      if (p.z <= NEAR) {
+        p.gone = true; missed++;
+        const s = pigeonScreen(p);
+        popups.push({ x: Math.max(100, Math.min(W - 100, s.x)), y: H - 60, text: 'One slipped past!', life: 1, warn: true });
+        if (missed >= MAX_MISSES) endShift();
       }
     }
-    meteors = meteors.filter(m => !m.dead);
+    pigeons = pigeons.filter(p => !p.gone && !(p.caught && p.caught > 2));
   }
 
   // ---------- Drawing ----------
-  function drawSpace() {
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H));
-    g.addColorStop(0, '#0b0f1e'); g.addColorStop(1, '#000');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  function drawPigeon(p) {
+    const s = pigeonScreen(p);
+    const reachable = p.z < REACH && !p.caught && state === 'playing';
 
-    ctx.strokeStyle = '#cfe6ff'; ctx.lineCap = 'round';
-    for (const s of stars) {
-      const a = project(s.x, s.y, s.z), b = project(s.x, s.y, Math.max(s.pz || s.z, s.z + 8));
-      ctx.globalAlpha = Math.min(1, 300 / s.z);
-      ctx.lineWidth = Math.min(2.5, 0.4 + a.k * 0.02);
-      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(a.x, a.y); ctx.stroke();
+    if (!p.falling) {
+      ctx.fillStyle = 'rgba(20, 10, 20, 0.35)';                   // shadow
+      ctx.beginPath(); ctx.ellipse(s.x, s.feetY, s.w * 0.38, s.h * 0.1, 0, 0, 7); ctx.fill();
     }
-    ctx.globalAlpha = 1;
-  }
+    if (reachable) {
+      ctx.fillStyle = C.glow;
+      ctx.beginPath(); ctx.ellipse(s.x, s.feetY, s.w * 0.55, s.h * 0.18, 0, 0, 7); ctx.fill();
+    }
 
-  function drawMeteor(m) {
-    const p = project(m.x, m.y, m.z), rad = m.r * p.k;
-    if (rad < 0.5) return;
-    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(m.rot + roll);
-    const g = ctx.createRadialGradient(-rad * 0.35, -rad * 0.35, rad * 0.1, 0, 0, rad);
-    const light = m.flash > 0 ? 85 : 48;
-    g.addColorStop(0, `hsl(${m.hue},25%,${light}%)`);
-    g.addColorStop(1, `hsl(${m.hue},20%,${light - 34}%)`);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    m.shape.forEach((f, i) => {
-      const a = (i / m.shape.length) * Math.PI * 2;
-      ctx.lineTo(Math.cos(a) * rad * f, Math.sin(a) * rad * f);
-    });
-    ctx.closePath(); ctx.fill();
-    if (rad > 8) {                      // a few craters
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
-      [[0.3, 0.2, 0.22], [-0.35, 0.3, 0.15], [0.05, -0.4, 0.12]].forEach(([u, v, s]) => {
-        ctx.beginPath(); ctx.arc(u * rad, v * rad, s * rad, 0, 6.28); ctx.fill();
-      });
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    if (p.caught) {                                               // glide into the box
+      const t = Math.min(1, p.caught - 1);
+      ctx.translate((aim.x - s.x) * t, (aim.y - s.y) * t);
+      ctx.scale(1 - t * 0.8, 1 - t * 0.8);
+      ctx.globalAlpha = 1 - t * 0.6;
+    }
+    if (p.falling) {                                              // flapping wings while fluttering down
+      const a = Math.sin(p.flap) * 0.9;
+      ctx.fillStyle = '#7d7f8c';
+      for (const side of [-1, 1]) {
+        ctx.save(); ctx.rotate(side * (0.4 + a * 0.5));
+        ctx.beginPath(); ctx.ellipse(side * s.w * 0.25, -s.h * 0.35, s.w * 0.32, s.h * 0.14, side * 0.5, 0, 7); ctx.fill();
+        ctx.restore();
+      }
+    }
+    if (p.hurt && !p.caught) ctx.rotate(Math.sin(p.hop) * 0.08);    // limping tilt
+    if (sprite.ready) {
+      ctx.drawImage(sprite[p.facing], -s.w / 2, -s.h / 2, s.w, s.h);
+    } else {
+      ctx.fillStyle = '#6e7080'; ctx.beginPath(); ctx.ellipse(0, 0, s.w / 2, s.h / 2, 0, 0, 7); ctx.fill();
+    }
+    if (p.hurt) {                                                 // a little bandage
+      ctx.fillStyle = '#fffaf0'; ctx.strokeStyle = '#e06b6b'; ctx.lineWidth = Math.max(1, s.h * 0.03);
+      const bw = s.w * 0.16, bh = s.h * 0.12;
+      ctx.save(); ctx.rotate(-0.3);
+      ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
+      ctx.beginPath(); ctx.moveTo(0, -bh * 0.35); ctx.lineTo(0, bh * 0.35); ctx.moveTo(-bh * 0.35, 0); ctx.lineTo(bh * 0.35, 0); ctx.stroke();
+      ctx.restore();
     }
     ctx.restore();
   }
 
-  function drawBolts() {
-    ctx.lineCap = 'round';
-    for (const b of bolts) {
-      if (b.t > 1) continue;
-      const t0 = Math.max(0, b.t - 0.35), t1 = b.t;
-      const x0 = b.fx + (b.tx - b.fx) * t0, y0 = b.fy + (b.ty - b.fy) * t0;
-      const x1 = b.fx + (b.tx - b.fx) * t1, y1 = b.fy + (b.ty - b.fy) * t1;
-      ctx.strokeStyle = COLORS.bolt; ctx.lineWidth = 7 * (1 - b.t * 0.8); ctx.globalAlpha = 0.5;
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-      ctx.strokeStyle = '#fff1d6'; ctx.lineWidth = 2.5 * (1 - b.t * 0.8); ctx.globalAlpha = 1;
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-    }
+  function heartPath(x, y, s) {
+    ctx.beginPath();
+    ctx.moveTo(x, y + s * 0.35);
+    ctx.bezierCurveTo(x - s, y - s * 0.4, x - s * 0.4, y - s, x, y - s * 0.35);
+    ctx.bezierCurveTo(x + s * 0.4, y - s, x + s, y - s * 0.4, x, y + s * 0.35);
   }
 
   function drawParticles() {
     for (const p of particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.max);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      if (p.kind === 'heart') { ctx.fillStyle = C.heart; heartPath(p.x, p.y, p.size); ctx.fill(); }
+      else { ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, p.size, p.size); }
     }
     ctx.globalAlpha = 1;
   }
 
-  function drawCockpit(geo) {
-    const wpts = geo.window;
-    // Frame: everything outside the canopy window
-    ctx.beginPath();
-    ctx.rect(-50, -50, W + 100, H + 100);
-    ctx.moveTo(...wpts[0]); wpts.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath();
-    const fg = ctx.createLinearGradient(0, 0, 0, H);
-    fg.addColorStop(0, '#1d2226'); fg.addColorStop(1, COLORS.frame);
-    ctx.fillStyle = fg; ctx.fill('evenodd');
+  function drawBox() {
+    const { w, h } = boxSize();
+    const press = scoopAnim;                                      // quick downward scoop
+    const sx = 1 + press * 0.08;
+    ctx.save(); ctx.translate(aim.x, aim.y + press * 14); ctx.scale(sx, sx);
+    const bw = w, bh = h * 0.62, top = -h * 0.12;
 
-    // Canopy pillars (slanted) and the window's glowing edge
-    ctx.fillStyle = COLORS.frame;
-    for (const side of [-1, 1]) {
-      const topX = cx + side * W * 0.19, botX = cx + side * W * 0.27;
-      ctx.beginPath();
-      ctx.moveTo(topX - 5, H * 0.05); ctx.lineTo(topX + 5, H * 0.05);
-      ctx.lineTo(botX + 9, geo.dashTop); ctx.lineTo(botX - 9, geo.dashTop);
-      ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = COLORS.frameEdge; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = 'rgba(20, 10, 20, 0.25)';                     // shadow
+    ctx.beginPath(); ctx.ellipse(0, top + bh + 10, bw * 0.55, 10, 0, 0, 7); ctx.fill();
+
+    ctx.fillStyle = C.boxDark;                                    // inside back wall
+    ctx.beginPath(); ctx.moveTo(-bw / 2, top); ctx.lineTo(-bw / 2 + 12, top - 16); ctx.lineTo(bw / 2 - 12, top - 16); ctx.lineTo(bw / 2, top); ctx.closePath(); ctx.fill();
+
+    ctx.fillStyle = C.boxLight;                                   // open side flaps
+    ctx.beginPath(); ctx.moveTo(-bw / 2, top); ctx.lineTo(-bw / 2 - bw * 0.22, top - bh * 0.45); ctx.lineTo(-bw / 2 + 10, top - 16); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(bw / 2, top); ctx.lineTo(bw / 2 + bw * 0.22, top - bh * 0.45); ctx.lineTo(bw / 2 - 10, top - 16); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = C.box;                                        // back flap
+    ctx.beginPath(); ctx.moveTo(-bw / 2 + 12, top - 16); ctx.lineTo(-bw * 0.3, top - bh * 0.55); ctx.lineTo(bw * 0.3, top - bh * 0.55); ctx.lineTo(bw / 2 - 12, top - 16); ctx.closePath(); ctx.fill();
+
+    ctx.fillStyle = C.box;                                        // front face
+    ctx.fillRect(-bw / 2, top, bw, bh);
+    ctx.strokeStyle = C.boxDark; ctx.lineWidth = 2; ctx.strokeRect(-bw / 2, top, bw, bh);
+    ctx.fillStyle = C.tape; ctx.fillRect(-bw * 0.08, top, bw * 0.16, bh * 0.35);
+    ctx.fillStyle = C.boxDark;                                    // hand hole
+    ctx.beginPath(); ctx.ellipse(0, top + bh * 0.62, bw * 0.14, bh * 0.07, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(80, 45, 20, 0.7)';                      // air holes
+    for (const dx of [-0.34, -0.24, 0.24, 0.34]) { ctx.beginPath(); ctx.arc(dx * bw, top + bh * 0.25, 2.5, 0, 7); ctx.fill(); }
+    ctx.fillStyle = 'rgba(90, 50, 25, 0.85)';
+    ctx.font = `700 ${Math.round(bh * 0.17)}px ${FONT}`; ctx.textAlign = 'center';
+    ctx.fillText('SAFE HOUSE', 0, top + bh * 0.92);
+    ctx.restore();
+  }
+
+  function pill(x, y, text, s) {
+    ctx.font = `700 ${s}px ${FONT}`;
+    const w = ctx.measureText(text).width + s * 1.2, h = s * 1.7;
+    ctx.fillStyle = 'rgba(30, 18, 40, 0.55)';
+    ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, h / 2); else ctx.rect(x, y, w, h); ctx.fill();
+    ctx.fillStyle = C.ink; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + s * 0.6, y + h / 2);
+    ctx.textBaseline = 'alphabetic';
+    return w;
+  }
+
+  function drawHUD() {
+    const s = Math.max(15, Math.min(24, W / 45));
+    pill(14, 14, `Rescued ${rescued}  ·  Score ${score}`, s);
+    const bestText = `Best ${best}`;
+    ctx.font = `700 ${s}px ${FONT}`;
+    pill(W - 14 - ctx.measureText(bestText).width - s * 1.2, 14, bestText, s);
+    for (let i = 0; i < MAX_MISSES; i++) {                        // chances left
+      const x = W / 2 + (i - (MAX_MISSES - 1) / 2) * s * 1.6, y = 14 + s * 0.9;
+      ctx.fillStyle = i < MAX_MISSES - missed ? C.heart : 'rgba(255,255,255,0.18)';
+      heartPath(x, y, s * 0.55); ctx.fill();
     }
-    ctx.strokeStyle = COLORS.glow; ctx.globalAlpha = 0.35; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(...wpts[0]); wpts.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.stroke();
-    ctx.globalAlpha = 1;
-
-    // Rivets along the top beam
-    ctx.fillStyle = COLORS.frameEdge;
-    for (let x = W * 0.2; x < W * 0.8; x += 38) { ctx.beginPath(); ctx.arc(x, H * 0.025, 2, 0, 6.28); ctx.fill(); }
-
-    // Dashboard
-    const d = geo.dashTop;
-    const dg = ctx.createLinearGradient(0, d, 0, H);
-    dg.addColorStop(0, '#3a434b'); dg.addColorStop(1, '#14181b');
-    ctx.fillStyle = dg;
-    ctx.beginPath();
-    ctx.moveTo(0, d + 14); ctx.lineTo(W * 0.3, d - 4); ctx.lineTo(W * 0.7, d - 4); ctx.lineTo(W, d + 14);
-    ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = COLORS.glow; ctx.globalAlpha = 0.5; ctx.stroke(); ctx.globalAlpha = 1;
-
-    // Gun housings
-    for (const [gx, gy] of geo.guns) {
-      ctx.fillStyle = '#0d1012'; ctx.beginPath(); ctx.arc(gx, gy, 9, 0, 6.28); ctx.fill();
-      ctx.fillStyle = fireTimer > FIRE_COOLDOWN * 0.5 ? COLORS.bolt : '#552a14';
-      ctx.beginPath(); ctx.arc(gx, gy, 4, 0, 6.28); ctx.fill();
-    }
-
-    // Instrument screens
-    const sh = Math.min(70, (H - d) * 0.6), sy = d + (H - d - sh) / 2 + 6;
-    const sw = Math.min(220, W * 0.22);
-    screen(W * 0.5 - sw * 1.6, sy, sw, sh, 'SCORE', String(score).padStart(6, '0'));
-    screen(W * 0.5 - sw * 0.5, sy, sw, sh, 'BEST', String(best).padStart(6, '0'));
-    hullScreen(W * 0.5 + sw * 0.6, sy, sw, sh);
-
-    // Blinking indicator lights
-    const blink = Math.floor(performance.now() / 400) % 2;
-    [[0.05, '#35d0c0'], [0.08, blink ? '#e6b450' : '#3a2f12'], [0.92, hull < 35 && blink ? COLORS.warn : '#3a1414'], [0.95, '#35d0c0']]
-      .forEach(([fx, col]) => { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(W * fx, H - (H - d) * 0.35, 4, 0, 6.28); ctx.fill(); });
-  }
-
-  function roundRect(x, y, w, h, r) {
-    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-  }
-
-  function screen(x, y, w, h, label, value) {
-    roundRect(x, y, w, h, 6); ctx.fillStyle = COLORS.screen; ctx.fill();
-    ctx.strokeStyle = COLORS.frameEdge; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = COLORS.screenText; ctx.textAlign = 'left';
-    ctx.font = `${Math.round(h * 0.2)}px ui-monospace, Menlo, monospace`;
-    ctx.globalAlpha = 0.7; ctx.fillText(label, x + 10, y + h * 0.32); ctx.globalAlpha = 1;
-    ctx.font = `bold ${Math.round(h * 0.4)}px ui-monospace, Menlo, monospace`;
-    ctx.fillText(value, x + 10, y + h * 0.82);
-  }
-
-  function hullScreen(x, y, w, h) {
-    screen(x, y, w, h, 'HULL', '');
-    const bx = x + 10, by = y + h * 0.48, bw = w - 20, bh = h * 0.32;
-    ctx.strokeStyle = COLORS.screenText; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, bh);
-    ctx.fillStyle = hull > 35 ? COLORS.screenText : COLORS.warn;
-    ctx.fillRect(bx + 2, by + 2, (bw - 4) * hull / 100, bh - 4);
-  }
-
-  function drawCrosshair() {
-    const { x, y } = aim, r = 18;
-    ctx.strokeStyle = '#ff5a5a'; ctx.lineWidth = 2; ctx.globalAlpha = 0.9;
-    ctx.beginPath(); ctx.arc(x, y, r, 0, 6.28); ctx.stroke();
-    ctx.beginPath();
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      ctx.moveTo(x + dx * (r - 6), y + dy * (r - 6)); ctx.lineTo(x + dx * (r + 9), y + dy * (r + 9));
-    }
-    ctx.stroke();
-    ctx.fillStyle = '#ff5a5a'; ctx.beginPath(); ctx.arc(x, y, 2, 0, 6.28); ctx.fill();
-    ctx.globalAlpha = 1;
   }
 
   function centerText(lines, y) {
     ctx.textAlign = 'center';
-    for (const [str, size, alpha] of lines) {
-      ctx.globalAlpha = alpha ?? 1; ctx.fillStyle = COLORS.screenText;
-      ctx.font = `bold ${size}px ui-monospace, Menlo, monospace`;
-      ctx.fillText(str, cx, y);
-      y += size * 1.6;
+    for (const [str, size, color] of lines) {
+      ctx.font = `700 ${size}px ${FONT}`;
+      ctx.fillStyle = 'rgba(30, 18, 40, 0.6)'; ctx.fillText(str, cx + 2, y + 2);
+      ctx.fillStyle = color || C.ink; ctx.fillText(str, cx, y);
+      y += size * 1.5;
     }
-    ctx.globalAlpha = 1;
   }
 
   function draw() {
-    const geo = geometry();
-    ctx.save();
-    if (shake) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
-    drawSpace();
-    meteors.slice().sort((a, b) => b.z - a.z).forEach(drawMeteor);
+    ctx.drawImage(city, 0, 0, W, H);
+    pigeons.slice().sort((a, b) => b.z - a.z).forEach(drawPigeon);
     drawParticles();
-    drawBolts();
-    drawCockpit(geo);
-    ctx.restore();
-
-    if (damageFlash) { ctx.fillStyle = COLORS.warn; ctx.globalAlpha = damageFlash * 0.6; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
-
-    const s = Math.max(18, Math.min(44, W / 22));
-    if (state === 'title') {
-      centerText([['METEOR WATCH', s], ['Move the crosshair with the mouse, arrows/WASD or your finger', s * 0.4, 0.8],
-        ['Click, tap or hold Space to fire', s * 0.4, 0.8], ['Click or press Space to start', s * 0.45]], H * 0.3);
-    } else if (state === 'over') {
-      centerText([['HULL BREACHED', s], [`Score ${score}`, s * 0.6], ['Click or press Space to fly again', s * 0.45, 0.8]], H * 0.32);
+    for (const u of popups) {
+      ctx.globalAlpha = Math.max(0, u.life); ctx.textAlign = 'center';
+      ctx.font = `700 ${Math.max(16, W / 60)}px ${FONT}`;
+      ctx.fillStyle = u.warn ? '#ffd0d0' : C.accent; ctx.fillText(u.text, u.x, u.y);
     }
-    drawCrosshair();
+    ctx.globalAlpha = 1;
+    drawHUD();
+    if (state === 'playing') drawBox();
+
+    const s = Math.max(22, Math.min(54, W / 18));
+    if (state === 'title') {
+      ctx.fillStyle = 'rgba(25, 15, 35, 0.45)'; ctx.fillRect(0, 0, W, H);
+      centerText([['Pigeon Rescue', s, C.accent],
+        ['Pigeons in the plaza need help. Scoop them into your box!', s * 0.38],
+        ['Move the box: mouse, arrows/WASD or your finger', s * 0.34],
+        ['Scoop: click, tap or Space, when a pigeon glows', s * 0.34],
+        ['Injured pigeons (with a bandage) are worth double', s * 0.34],
+        ['Click or press Space to start your shift', s * 0.42, C.accent]], H * 0.24);
+    } else if (state === 'over') {
+      ctx.fillStyle = 'rgba(25, 15, 35, 0.5)'; ctx.fillRect(0, 0, W, H);
+      centerText([['Shift over', s, C.accent],
+        [`You rescued ${rescued} pigeon${rescued === 1 ? '' : 's'}`, s * 0.55],
+        [`Score ${score}${score >= best && score > 0 ? '  ·  new best!' : ''}`, s * 0.45],
+        ['Click or press Space for another shift', s * 0.4, C.accent]], H * 0.3);
+    }
   }
 
   let last = performance.now();
@@ -427,7 +448,7 @@
   canvas.addEventListener('pointerdown', e => {
     aim.x = e.clientX; aim.y = e.clientY;
     if (state !== 'playing') { reset(); return; }
-    triggerHeld = true; fire();
+    triggerHeld = true; scoop();
   });
   addEventListener('pointerup', () => { triggerHeld = false; });
   addEventListener('blur', () => { triggerHeld = false; for (const k in keys) keys[k] = false; });
