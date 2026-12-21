@@ -36,7 +36,8 @@
 
   // ---------- State ----------
   let state = 'title', score = 0, hull = 100, elapsed = 0, spawnTimer = 0;
-  let best = Number(localStorage.getItem('meteorWatchBest') || 0);
+  let best = 0;
+  try { best = Number(localStorage.getItem('meteorWatchBest')) || 0; } catch (e) {}
   let meteors = [], bolts = [], particles = [], stars = [];
   let shake = 0, damageFlash = 0, fireTimer = 0, gunSide = 0, roll = 0;
   const aim = { x: 0, y: 0 };
@@ -106,7 +107,7 @@
 
   function gameOver() {
     state = 'over';
-    if (score > best) { best = score; localStorage.setItem('meteorWatchBest', best); }
+    if (score > best) { best = score; try { localStorage.setItem('meteorWatchBest', best); } catch (e) {} }
   }
 
   // ---------- Shooting ----------
