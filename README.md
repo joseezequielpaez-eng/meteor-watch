@@ -2,7 +2,7 @@
 
 A small browser game. You are a pigeon rescuer standing in a city plaza at dusk. Pigeons in need hop toward you across the plaza or flutter down from the rooftops. Move your cardboard box over them and scoop them up to keep them safe.
 
-Play it at https://joseezequielpaez-eng.github.io/pigeon-rescue/ (once GitHub Pages is on), or open `index.html` via a local web server (`python3 -m http.server`, then http://localhost:8000).
+Play it at https://joseezequielpaez-eng.github.io/meteor-watch/ (once GitHub Pages is on), or open `index.html` via a local web server (`python3 -m http.server`, then http://localhost:8000).
 
 - **Move the box:** mouse, arrow keys / WASD, or your finger
 - **Scoop:** click, tap, or Space. A pigeon glows when it is close enough to reach.
